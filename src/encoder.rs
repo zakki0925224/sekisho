@@ -14,6 +14,10 @@ impl Encoder {
         self.buf
     }
 
+    pub fn finish(&mut self) -> Vec<u8> {
+        core::mem::take(&mut self.buf)
+    }
+
     pub fn as_slice(&self) -> &[u8] {
         &self.buf
     }

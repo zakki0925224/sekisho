@@ -148,25 +148,28 @@ fn handle(stream: TcpStream, host_key: &SigningKey) -> Result<()> {
         return Err(SshError::KexFailed);
     }
 
-    let mut e = Encoder::new();
-    e.utf8("ssh-ed25519")
-        .string(host_key.verifying_key().as_bytes());
-    let k_s = e.into_inner();
+    let k_s = Encoder::new()
+        .utf8("ssh-ed25519")
+        .string(host_key.verifying_key().as_bytes())
+        .finish();
 
-    let mut e = Encoder::new();
-    e.utf8(client_version); // V_C
-    e.utf8(&server_version); // V_S
-    e.string(&i_c);
-    e.string(&i_s);
-    e.string(&k_s);
-    e.string(q_c);
-    e.string(q_s.as_bytes());
-    e.mpint(k.as_bytes());
-    let h = Sha256::digest(e.as_slice());
+    let h = Sha256::digest(
+        Encoder::new()
+            .utf8(client_version) // V_C
+            .utf8(&server_version) // V_S
+            .string(&i_c)
+            .string(&i_s)
+            .string(&k_s)
+            .string(q_c)
+            .string(q_s.as_bytes())
+            .mpint(k.as_bytes())
+            .as_slice(),
+    );
 
-    let mut e = Encoder::new();
-    e.utf8("ssh-ed25519").string(&host_key.sign(&h).to_bytes());
-    let sig_blob = e.into_inner();
+    let sig_blob = Encoder::new()
+        .utf8("ssh-ed25519")
+        .string(&host_key.sign(&h).to_bytes())
+        .finish();
     let server_ecdh_reply = KexEcdhReply {
         k_s: &k_s,
         q_s: q_s.as_bytes(),
