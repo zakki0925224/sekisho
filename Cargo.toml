@@ -4,3 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+ed25519-dalek = "3.0.0"
+getrandom = "0.4.3"
+sha2 = "0.11.3"
+x25519-dalek = { version = "3.0.0", features = ["getrandom"] }
