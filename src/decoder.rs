@@ -1,3 +1,5 @@
+// data types based on RFC 4251
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecodeError {
     UnexpectedEof,
@@ -39,7 +41,6 @@ impl<'a> Decoder<'a> {
         Ok(head)
     }
 
-    // data types based on RFC 4251
     pub fn u8(&mut self) -> Result<u8, DecodeError> {
         Ok(self.array::<1>()?[0])
     }

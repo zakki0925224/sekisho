@@ -11,6 +11,8 @@ pub enum SshError {
     UnexpectedMessage(u8),
     Disconnected,
     KexFailed,
+    NoMatchingAlgorithm(&'static str),
+    MacMismatch,
 }
 
 pub type Result<T> = std::result::Result<T, SshError>;
@@ -38,6 +40,8 @@ impl fmt::Display for SshError {
             Self::UnexpectedMessage(n) => write!(f, "unexpected message: {n}"),
             Self::Disconnected => write!(f, "disconnected"),
             Self::KexFailed => write!(f, "kex failed"),
+            Self::NoMatchingAlgorithm(a) => write!(f, "no match algorithm: {}", a),
+            Self::MacMismatch => write!(f, "MAC mismatch"),
         }
     }
 }

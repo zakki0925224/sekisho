@@ -4,9 +4,10 @@ use crate::{
     error::{Result, SshError},
 };
 
-const MSG_KEX_INIT: u8 = 20;
-const MSG_KEX_ECDH_INIT: u8 = 30;
-const MSG_KEX_ECDH_REPLY: u8 = 31;
+pub const MSG_KEX_INIT: u8 = 20;
+pub const MSG_NEWKEYS: u8 = 21;
+pub const MSG_KEX_ECDH_INIT: u8 = 30;
+pub const MSG_KEX_ECDH_REPLY: u8 = 31;
 
 #[derive(Debug, Clone)]
 pub struct KexInit<'a> {
