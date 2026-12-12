@@ -4,6 +4,17 @@
 pub enum DecodeError {
     UnexpectedEof,
     InvalidUtf8,
+    TrailingData,
+}
+
+impl std::fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::UnexpectedEof => "unexpected end of data",
+            Self::InvalidUtf8 => "invalid UTF-8",
+            Self::TrailingData => "trailing data",
+        })
+    }
 }
 
 pub struct Decoder<'a> {
@@ -15,12 +26,16 @@ impl<'a> Decoder<'a> {
         Self { buf }
     }
 
-    pub fn remaining(&self) -> &'a [u8] {
-        self.buf
+    pub fn rest(&mut self) -> &'a [u8] {
+        std::mem::take(&mut self.buf)
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.buf.is_empty()
+    pub fn finish(&self) -> Result<(), DecodeError> {
+        if self.buf.is_empty() {
+            Ok(())
+        } else {
+            Err(DecodeError::TrailingData)
+        }
     }
 
     pub fn array<const N: usize>(&mut self) -> Result<&'a [u8; N], DecodeError> {
@@ -51,10 +66,6 @@ impl<'a> Decoder<'a> {
 
     pub fn u32(&mut self) -> Result<u32, DecodeError> {
         Ok(u32::from_be_bytes(*self.array()?))
-    }
-
-    pub fn u64(&mut self) -> Result<u64, DecodeError> {
-        Ok(u64::from_be_bytes(*self.array()?))
     }
 
     pub fn string(&mut self) -> Result<&'a [u8], DecodeError> {
@@ -97,7 +108,7 @@ mod tests {
         assert_eq!(d.name_list(), Ok(vec![]));
         assert_eq!(d.bool(), Ok(true));
         assert_eq!(d.u32(), Ok(0xdeadbeef));
-        assert!(d.is_empty());
+        assert_eq!(d.finish(), Ok(()));
         assert_eq!(d.u8(), Err(DecodeError::UnexpectedEof));
     }
 

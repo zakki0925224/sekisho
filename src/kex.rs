@@ -1,3 +1,5 @@
+use std::{fmt, io};
+
 use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
 use x25519_dalek::{EphemeralSecret, PublicKey};
@@ -7,7 +9,7 @@ use crate::{
     encoder::Encoder,
     error::{Result, SshError},
     keys::DirectionKeys,
-    message::{KexEcdhInit, KexEcdhReply, KexInit, MSG_NEWKEYS},
+    message::{Bytes, KexInit, Message},
     transport::Transport,
 };
 
@@ -29,6 +31,23 @@ pub struct Algorithms {
     pub compression_s2c: &'static str,
 }
 
+impl fmt::Display for Algorithms {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "kex={} host_key={} cipher={}/{} mac={}/{} compression={}/{}",
+            self.kex,
+            self.host_key,
+            self.cipher_c2s,
+            self.cipher_s2c,
+            self.mac_c2s,
+            self.mac_s2c,
+            self.compression_c2s,
+            self.compression_s2c,
+        )
+    }
+}
+
 fn negotiate(client: &[&str], server: &[&'static str]) -> Option<&'static str> {
     client
         .iter()
@@ -47,9 +66,9 @@ pub fn key_exchange(
 ) -> Result<Algorithms> {
     // send server KEXINIT
     let mut cookie = [0u8; 16];
-    getrandom::fill(&mut cookie).map_err(|_| SshError::KexFailed)?;
+    getrandom::fill(&mut cookie).map_err(io::Error::other)?;
     let server_kex_init = KexInit {
-        cookie: &cookie,
+        cookie: Bytes(&cookie),
         kex_algorithms: KEX.to_vec(),
         server_host_key_algorithms: HOST_KEY.to_vec(),
         encryption_algorithms_c2s: CIPHER.to_vec(),
@@ -63,12 +82,15 @@ pub fn key_exchange(
         first_kex_packet_follows: false,
         reserved: 0,
     };
-    let i_s = server_kex_init.encode();
+    // I_S must be the exact bytes we sent, so encode once and keep them
+    let i_s = Message::KexInit(server_kex_init).encode();
     t.write_payload(&i_s)?;
 
     // receive client KEXINIT
-    let i_c = t.read_payload()?;
-    let c = KexInit::decode(&i_c)?;
+    let i_c = t.recv()?;
+    let Message::KexInit(c) = Message::decode(&i_c)? else {
+        return Err(SshError::UnexpectedMessage(i_c[0]));
+    };
     if c.first_kex_packet_follows {
         return Err(SshError::KexFailed);
     }
@@ -92,19 +114,21 @@ pub fn key_exchange(
     };
 
     // receive client ECDH_INIT
-    let payload = t.read_payload()?;
-    let q_c = KexEcdhInit::decode(&payload)?.q_c;
+    let payload = t.recv()?;
+    let Message::KexEcdhInit { q_c } = Message::decode(&payload)? else {
+        return Err(SshError::UnexpectedMessage(payload[0]));
+    };
 
     // send server ECDH_REPLY
     let secret = EphemeralSecret::random();
     let q_s = PublicKey::from(&secret);
-    let k = secret.diffie_hellman(&PublicKey::from(*q_c));
+    let k = secret.diffie_hellman(&PublicKey::from(*q_c.0));
     if !k.was_contributory() {
         return Err(SshError::KexFailed);
     }
 
     let k_s = Encoder::new()
-        .utf8("ssh-ed25519")
+        .utf8(algorithms.host_key)
         .string(host_key.verifying_key().as_bytes())
         .finish();
 
@@ -114,39 +138,44 @@ pub fn key_exchange(
         .string(&i_c)
         .string(&i_s)
         .string(&k_s)
-        .string(q_c)
+        .string(q_c.0)
         .string(q_s.as_bytes())
         .mpint(k.as_bytes())
         .finish();
     let h: [u8; 32] = Sha256::digest(&h_input).into();
-    t.session_id.get_or_insert(h);
+    let session_id = t.set_session_id(h);
 
     let sig_blob = Encoder::new()
-        .utf8("ssh-ed25519")
+        .utf8(algorithms.host_key)
         .string(&host_key.sign(&h).to_bytes())
         .finish();
 
-    let reply = KexEcdhReply {
-        k_s: &k_s,
-        q_s: q_s.as_bytes(),
-        sig_blob: &sig_blob,
-    };
-    t.write_payload(&reply.encode())?;
+    t.send(&Message::KexEcdhReply {
+        k_s: Bytes(&k_s),
+        q_s: Bytes(q_s.as_bytes()),
+        sig_blob: Bytes(&sig_blob),
+    })?;
 
     // NEWKEYS
-    let (c2s, s2c) = derive_keys(k.as_bytes(), &h, &t.session_id.ok_or(SshError::KexFailed)?);
+    let (c2s, s2c) = derive_keys(k.as_bytes(), &h, &session_id);
 
-    t.write_payload(&[MSG_NEWKEYS])?;
-    t.send_cipher = Some(CipherState::new(&s2c));
+    t.send(&Message::NewKeys)?;
+    t.set_send_cipher(CipherState::new(
+        algorithms.cipher_s2c,
+        algorithms.mac_s2c,
+        &s2c,
+    )?);
 
-    let payload = t.read_payload()?;
-    if payload.as_slice() != [MSG_NEWKEYS] {
-        return Err(SshError::UnexpectedMessage(
-            payload.first().copied().unwrap_or(0),
-        ));
-    }
+    let payload = t.recv()?;
+    let Message::NewKeys = Message::decode(&payload)? else {
+        return Err(SshError::UnexpectedMessage(payload[0]));
+    };
 
-    t.recv_cipher = Some(CipherState::new(&c2s));
+    t.set_recv_cipher(CipherState::new(
+        algorithms.cipher_c2s,
+        algorithms.mac_c2s,
+        &c2s,
+    )?);
     Ok(algorithms)
 }
 

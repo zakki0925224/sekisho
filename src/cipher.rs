@@ -2,11 +2,15 @@ use aes::cipher::{KeyIvInit, StreamCipher};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
-use crate::keys::DirectionKeys;
+use crate::{
+    error::{Result, SshError},
+    keys::DirectionKeys,
+};
 
 type Aes128Ctr = ctr::Ctr128BE<aes::Aes128>;
 type HmacSha256 = Hmac<Sha256>;
 
+pub const BLOCK_SIZE: usize = 16;
 pub const MAC_SIZE: usize = 32;
 
 pub struct CipherState {
@@ -15,10 +19,13 @@ pub struct CipherState {
 }
 
 impl CipherState {
-    pub fn new(keys: &DirectionKeys) -> Self {
-        Self {
-            ctr: Aes128Ctr::new(&keys.enc.into(), &keys.iv.into()),
-            mac_key: keys.mac,
+    pub fn new(cipher: &str, mac: &str, keys: &DirectionKeys) -> Result<Self> {
+        match (cipher, mac) {
+            ("aes128-ctr", "hmac-sha2-256") => Ok(Self {
+                ctr: Aes128Ctr::new(&keys.enc.into(), &keys.iv.into()),
+                mac_key: keys.mac,
+            }),
+            _ => Err(SshError::NoMatchingAlgorithm("cipher/mac")),
         }
     }
 

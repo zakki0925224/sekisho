@@ -10,16 +10,8 @@ impl Encoder {
         Self::default()
     }
 
-    pub fn into_inner(self) -> Vec<u8> {
-        self.buf
-    }
-
     pub fn finish(&mut self) -> Vec<u8> {
         core::mem::take(&mut self.buf)
-    }
-
-    pub fn as_slice(&self) -> &[u8] {
-        &self.buf
     }
 
     pub fn raw(&mut self, bytes: &[u8]) -> &mut Self {
@@ -37,10 +29,6 @@ impl Encoder {
     }
 
     pub fn u32(&mut self, v: u32) -> &mut Self {
-        self.raw(&v.to_be_bytes())
-    }
-
-    pub fn u64(&mut self, v: u64) -> &mut Self {
         self.raw(&v.to_be_bytes())
     }
 
@@ -91,7 +79,7 @@ mod tests {
             .name_list(&[])
             .bool(true)
             .u32(0xdeadbeef);
-        let bytes = e.into_inner();
+        let bytes = e.finish();
         let mut d = Decoder::new(&bytes);
         assert_eq!(d.u8(), Ok(20));
         assert_eq!(d.string(), Ok(&b"hello"[..]));
@@ -99,15 +87,14 @@ mod tests {
         assert_eq!(d.name_list(), Ok(vec![]));
         assert_eq!(d.bool(), Ok(true));
         assert_eq!(d.u32(), Ok(0xdeadbeef));
-        assert!(d.is_empty());
+        assert_eq!(d.finish(), Ok(()));
     }
 
     #[test]
     fn mpint() {
         let enc = |v: &[u8]| {
             let mut e = Encoder::new();
-            e.mpint(v);
-            e.into_inner()
+            e.mpint(v).finish()
         };
         assert_eq!(enc(&[0x00]), [0, 0, 0, 0]);
         assert_eq!(enc(&[0x00, 0x00, 0x80]), [0, 0, 0, 2, 0x00, 0x80]);

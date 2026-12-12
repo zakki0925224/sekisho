@@ -1,19 +1,24 @@
 use std::{
     fs, io,
-    net::{TcpListener, TcpStream},
+    net::{SocketAddr, TcpListener, TcpStream},
     path::Path,
+    sync::Arc,
+    thread,
 };
 
 use ed25519_dalek::SigningKey;
 
 use crate::{
+    auth::authenticate,
+    connection::Connection,
     error::{Result, SshError},
     kex::key_exchange,
-    message::Message,
     transport::Transport,
 };
 
+mod auth;
 mod cipher;
+mod connection;
 mod decoder;
 mod encoder;
 mod error;
@@ -23,14 +28,6 @@ mod message;
 mod transport;
 
 const SERVER_VERSION: &str = "SSH-2.0-sekisho_0.1";
-
-#[derive(Clone, Copy)]
-enum State {
-    WaitService,
-    Userauth,
-    Connected,
-    Channel(u32),
-}
 
 fn load_or_generate_host_key(path: &Path) -> io::Result<SigningKey> {
     let seed: [u8; 32] = match fs::read(path) {
@@ -48,179 +45,52 @@ fn load_or_generate_host_key(path: &Path) -> io::Result<SigningKey> {
     Ok(SigningKey::from_bytes(&seed))
 }
 
-fn handle(stream: TcpStream, host_key: &SigningKey) -> Result<()> {
-    let peer_addr = stream.peer_addr()?;
+fn handle(stream: TcpStream, host_key: &SigningKey) {
+    let peer_addr = match stream.peer_addr() {
+        Ok(addr) => addr,
+        Err(e) => return eprintln!("peer_addr: {e}"),
+    };
     println!("[{peer_addr}] connected");
 
+    match serve(stream, peer_addr, host_key) {
+        Ok(()) => println!("[{peer_addr}] closed"),
+        Err(e @ SshError::PeerDisconnected { .. }) => println!("[{peer_addr}] {e}"),
+        Err(e) => eprintln!("[{peer_addr}] error: {e}"),
+    }
+}
+
+fn serve(stream: TcpStream, peer_addr: SocketAddr, host_key: &SigningKey) -> Result<()> {
     let mut t = Transport::new(stream)?;
 
     // 1. version exchange
     let client_version = t.exchange_versions(SERVER_VERSION)?;
 
     // 2. key exchange
-    let kex_algo = key_exchange(&mut t, host_key, &client_version, SERVER_VERSION)?;
-    println!("[{peer_addr}] kex done: {:?}", kex_algo);
+    let algorithms = key_exchange(&mut t, host_key, &client_version, SERVER_VERSION)?;
+    println!("[{peer_addr}] kex done: {algorithms}");
 
-    // 3. encrypted
-    // 4. user authentication
-    // 5. session
-    let mut state = State::WaitService;
-    loop {
-        let payload = t.read_payload()?;
-        let msg = Message::decode(&payload)?;
-        println!("[{peer_addr}] recv: {msg:?}");
+    // 3. user authentication
+    let user = authenticate(&mut t)?;
+    println!("[{peer_addr}] authenticated as {user:?}");
 
-        match (state, msg) {
-            (
-                State::WaitService,
-                Message::ServiceRequest {
-                    service_name: "ssh-userauth",
-                },
-            ) => {
-                t.write_payload(
-                    &Message::ServiceAccept {
-                        service_name: "ssh-userauth",
-                    }
-                    .encode(),
-                )?;
-                state = State::Userauth;
-            }
-            (
-                State::Userauth,
-                Message::UserauthRequest {
-                    service: "ssh-connection",
-                    method,
-                    ..
-                },
-            ) => {
-                if method != "none" {
-                    t.write_payload(
-                        &Message::UserauthFailure {
-                            methods: vec!["none"],
-                            partial_success: false,
-                        }
-                        .encode(),
-                    )?;
-                    continue;
-                }
-
-                t.write_payload(&Message::UserauthSuccess.encode())?;
-                state = State::Connected;
-            }
-            (
-                State::Connected,
-                Message::ChannelOpen {
-                    channel_type,
-                    sender_channel,
-                    ..
-                },
-            ) => {
-                if channel_type != "session" {
-                    t.write_payload(
-                        &Message::ChannelOpenFailure {
-                            recipient_channel: sender_channel,
-                            reason_code: 3,
-                            description: "",
-                        }
-                        .encode(),
-                    )?;
-                    continue;
-                }
-
-                t.write_payload(
-                    &Message::ChannelOpenConfirmation {
-                        recipient_channel: sender_channel,
-                        sender_channel: 0,
-                        initial_window_size: 2000000,
-                        maximum_packet_size: 32768,
-                    }
-                    .encode(),
-                )?;
-                state = State::Channel(sender_channel)
-            }
-            (
-                State::Channel(ch),
-                Message::ChannelRequest {
-                    request_type,
-                    want_reply,
-                    ..
-                },
-            ) => {
-                let ok = match request_type {
-                    "shell" => true,
-                    _ => false,
-                };
-
-                if want_reply {
-                    let msg = if ok {
-                        Message::ChannelSuccess {
-                            recipient_channel: ch,
-                        }
-                    } else {
-                        Message::ChannelFailure {
-                            recipient_channel: ch,
-                        }
-                    };
-                    t.write_payload(&msg.encode())?;
-                }
-
-                if request_type == "shell" {
-                    t.write_payload(
-                        &Message::ChannelData {
-                            recipient_channel: ch,
-                            data: b"hello from sekisho\n",
-                        }
-                        .encode(),
-                    )?;
-                }
-            }
-            (State::Channel(ch), Message::ChannelData { data, .. }) => {
-                let data = format!("you said: {}\n", data.escape_ascii());
-                let msg = Message::ChannelData {
-                    recipient_channel: ch,
-                    data: data.as_bytes(),
-                };
-                t.write_payload(&msg.encode())?;
-            }
-            (State::Channel(ch), Message::ChannelEof { .. }) => {
-                t.write_payload(
-                    &Message::ChannelRequest {
-                        recipient_channel: ch,
-                        request_type: "exit-status",
-                        want_reply: false,
-                        request_data: &0u32.to_be_bytes(),
-                    }
-                    .encode(),
-                )?;
-                t.write_payload(
-                    &Message::ChannelEof {
-                        recipient_channel: ch,
-                    }
-                    .encode(),
-                )?;
-                t.write_payload(
-                    &Message::ChannelClose {
-                        recipient_channel: ch,
-                    }
-                    .encode(),
-                )?;
-            }
-            (State::Channel(_), Message::ChannelClose { .. }) => return Ok(()),
-            (_, Message::Ignore | Message::Debug { .. }) => (),
-            (_, Message::Disconnect { .. }) => return Ok(()),
-            (_, _) => return Err(SshError::UnexpectedMessage(payload[0])),
-        }
-    }
+    // 4. connection
+    Connection::run(&mut t)
 }
 
 fn main() -> Result<()> {
-    let host_key = load_or_generate_host_key(Path::new("host_key.seed"))?;
+    let host_key = Arc::new(load_or_generate_host_key(Path::new("host_key.seed"))?);
 
     let listener = TcpListener::bind("127.0.0.1:2222")?;
     for stream in listener.incoming() {
-        if let Err(e) = handle(stream?, &host_key) {
-            eprintln!("{}", e);
-        }
+        let stream = match stream {
+            Ok(stream) => stream,
+            Err(e) => {
+                eprintln!("accept: {e}");
+                continue;
+            }
+        };
+        let host_key = Arc::clone(&host_key);
+        thread::spawn(move || handle(stream, &host_key));
     }
 
     Ok(())

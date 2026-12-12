@@ -1,40 +1,46 @@
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
-    net::TcpStream,
+    net::{SocketAddr, TcpStream},
 };
 
 use crate::{
-    cipher::CipherState,
+    cipher::{BLOCK_SIZE, CipherState, MAC_SIZE},
     decoder::Decoder,
     encoder::Encoder,
     error::{Result, SshError},
+    message::Message,
 };
 
 const PROTO_VERSION: &str = "SSH-2.0-";
 const MAX_PACKET_LENGTH: u32 = 35000;
 const MAX_VERSION_LINE: usize = 255;
-const BLOCK_SIZE: usize = 16;
-const MAC_SIZE: usize = 32;
+/// block size before NEWKEYS (RFC 4253 6)
+const PLAIN_BLOCK_SIZE: usize = 8;
 
 pub struct Transport {
     reader: BufReader<TcpStream>,
     writer: TcpStream,
+    peer_addr: SocketAddr,
     seq_recv: u32,
     seq_send: u32,
-    pub session_id: Option<[u8; 32]>,
-    pub recv_cipher: Option<CipherState>,
-    pub send_cipher: Option<CipherState>,
+    last_recv_seq: u32,
+    session_id: Option<[u8; 32]>,
+    recv_cipher: Option<CipherState>,
+    send_cipher: Option<CipherState>,
 }
 
 impl Transport {
     pub fn new(stream: TcpStream) -> Result<Self> {
         let writer = stream.try_clone()?;
+        let peer_addr = stream.peer_addr()?;
 
         Ok(Self {
             reader: BufReader::new(stream),
             writer,
+            peer_addr,
             seq_recv: 0,
             seq_send: 0,
+            last_recv_seq: 0,
             session_id: None,
             recv_cipher: None,
             send_cipher: None,
@@ -64,11 +70,62 @@ impl Transport {
         Ok(client_version.to_string())
     }
 
-    pub fn read_payload(&mut self) -> Result<Vec<u8>> {
-        let packet = if self.recv_cipher.is_some() {
-            self.read_encrypted_packet()
-        } else {
-            self.read_plain_packet()
+    pub fn set_session_id(&mut self, h: [u8; 32]) -> [u8; 32] {
+        *self.session_id.get_or_insert(h)
+    }
+
+    pub fn set_send_cipher(&mut self, cipher: CipherState) {
+        self.send_cipher = Some(cipher);
+    }
+
+    pub fn set_recv_cipher(&mut self, cipher: CipherState) {
+        self.recv_cipher = Some(cipher);
+    }
+
+    pub fn send(&mut self, msg: &Message) -> Result<()> {
+        self.write_payload(&msg.encode())
+    }
+
+    pub fn recv(&mut self) -> Result<Vec<u8>> {
+        loop {
+            let payload = self.read_payload()?;
+            let msg = match Message::decode(&payload) {
+                Ok(msg) => msg,
+                Err(SshError::UnknownMessage(n)) => {
+                    println!("[{}] recv: unknown message {n}", self.peer_addr);
+                    self.send_unimplemented()?;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            println!("[{}] recv: {msg:?}", self.peer_addr);
+
+            match msg {
+                Message::Ignore | Message::Debug { .. } | Message::Unimplemented { .. } => continue,
+                Message::Disconnect {
+                    reason,
+                    description,
+                } => {
+                    return Err(SshError::PeerDisconnected {
+                        reason,
+                        description: description.to_string(),
+                    });
+                }
+                _ => return Ok(payload),
+            }
+        }
+    }
+
+    fn send_unimplemented(&mut self) -> Result<()> {
+        self.send(&Message::Unimplemented {
+            seq: self.last_recv_seq,
+        })
+    }
+
+    fn read_payload(&mut self) -> Result<Vec<u8>> {
+        let packet = match &mut self.recv_cipher {
+            Some(cipher) => read_encrypted_packet(&mut self.reader, cipher, self.seq_recv),
+            None => read_plain_packet(&mut self.reader),
         }?;
 
         let mut d = Decoder::new(&packet);
@@ -84,6 +141,7 @@ impl Transport {
 
         let payload = d.bytes(payload_length)?.to_vec();
 
+        self.last_recv_seq = self.seq_recv;
         self.seq_recv = self.seq_recv.wrapping_add(1);
         Ok(payload)
     }
@@ -92,7 +150,7 @@ impl Transport {
         let block_size = if self.send_cipher.is_some() {
             BLOCK_SIZE
         } else {
-            8
+            PLAIN_BLOCK_SIZE
         };
 
         let mut padding_length = block_size - (5 + payload.len()) % block_size;
@@ -121,46 +179,63 @@ impl Transport {
         self.seq_send = self.seq_send.wrapping_add(1);
         Ok(())
     }
+}
 
-    fn read_plain_packet(&mut self) -> Result<Vec<u8>> {
-        let mut len_buf = [0u8; 4];
-        self.reader.read_exact(&mut len_buf)?;
-        let packet_length = u32::from_be_bytes(len_buf);
-        if packet_length > MAX_PACKET_LENGTH {
-            return Err(SshError::InvalidDecodeLength(packet_length as usize));
-        }
+fn check_packet_length(packet_length: u32, block_size: usize) -> Result<usize> {
+    let total = packet_length as usize + 4;
+    if packet_length > MAX_PACKET_LENGTH || total < block_size || !total.is_multiple_of(block_size)
+    {
+        return Err(SshError::InvalidDecodeLength(packet_length as usize));
+    }
+    Ok(packet_length as usize)
+}
 
-        let mut packet = vec![0u8; packet_length as usize];
-        self.reader.read_exact(&mut packet)?;
-        return Ok(packet);
+fn read_plain_packet(r: &mut impl Read) -> Result<Vec<u8>> {
+    let mut len_buf = [0u8; 4];
+    r.read_exact(&mut len_buf)?;
+    let packet_length = check_packet_length(u32::from_be_bytes(len_buf), PLAIN_BLOCK_SIZE)?;
+
+    let mut packet = vec![0u8; packet_length];
+    r.read_exact(&mut packet)?;
+    Ok(packet)
+}
+
+fn read_encrypted_packet(r: &mut impl Read, cipher: &mut CipherState, seq: u32) -> Result<Vec<u8>> {
+    let mut packet = vec![0u8; BLOCK_SIZE];
+    r.read_exact(&mut packet)?;
+    cipher.apply(&mut packet);
+
+    let len_bytes: [u8; 4] = packet[..4]
+        .try_into()
+        .expect("block is longer than 4 bytes");
+    let packet_length = check_packet_length(u32::from_be_bytes(len_bytes), BLOCK_SIZE)?;
+
+    packet.resize(packet_length + 4, 0);
+    r.read_exact(&mut packet[BLOCK_SIZE..])?;
+    cipher.apply(&mut packet[BLOCK_SIZE..]);
+
+    let mut tag = [0u8; MAC_SIZE];
+    r.read_exact(&mut tag)?;
+    if !cipher.verify(seq, &packet, &tag) {
+        return Err(SshError::MacMismatch);
     }
 
-    fn read_encrypted_packet(&mut self) -> Result<Vec<u8>> {
-        let recv_cipher_mut = self.recv_cipher.as_mut().unwrap();
+    packet.drain(..4);
+    Ok(packet)
+}
 
-        let mut block = [0u8; BLOCK_SIZE];
-        self.reader.read_exact(&mut block)?;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-        // decryption
-        recv_cipher_mut.apply(&mut block);
-        let packet_length = u32::from_be_bytes(block[..4].try_into().unwrap());
-        if packet_length > MAX_PACKET_LENGTH || packet_length as usize + 4 < BLOCK_SIZE {
-            return Err(SshError::InvalidDecodeLength(packet_length as usize));
-        }
-
-        let mut remaining_packets = vec![0u8; packet_length as usize + 4 - BLOCK_SIZE];
-        self.reader.read_exact(&mut remaining_packets)?;
-        recv_cipher_mut.apply(&mut remaining_packets);
-
-        let mut tag = [0u8; MAC_SIZE];
-        self.reader.read_exact(&mut tag)?;
-
-        let packet = [block.as_slice(), &remaining_packets].concat();
-        // verify
-        if !recv_cipher_mut.verify(self.seq_recv, &packet, &tag) {
-            return Err(SshError::MacMismatch);
-        }
-
-        return Ok((&packet[4..]).to_vec());
+    #[test]
+    fn packet_length_must_fill_whole_blocks() {
+        // 4 + 12 = 16: one AES block
+        assert_eq!(check_packet_length(12, BLOCK_SIZE).ok(), Some(12));
+        assert!(check_packet_length(13, BLOCK_SIZE).is_err());
+        // 4 + 4 = 8: one plaintext block
+        assert_eq!(check_packet_length(4, PLAIN_BLOCK_SIZE).ok(), Some(4));
+        assert!(check_packet_length(4, BLOCK_SIZE).is_err());
+        assert!(check_packet_length(MAX_PACKET_LENGTH + 4, PLAIN_BLOCK_SIZE).is_err());
     }
 }
