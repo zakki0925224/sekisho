@@ -7,9 +7,9 @@ use std::{
 use ed25519_dalek::SigningKey;
 
 use crate::{
-    error::Result,
+    error::{Result, SshError},
     kex::key_exchange,
-    message::{ServiceAccept, ServiceRequest},
+    message::Message,
     transport::Transport,
 };
 
@@ -23,6 +23,14 @@ mod message;
 mod transport;
 
 const SERVER_VERSION: &str = "SSH-2.0-sekisho_0.1";
+
+#[derive(Clone, Copy)]
+enum State {
+    WaitService,
+    Userauth,
+    Connected,
+    Channel(u32),
+}
 
 fn load_or_generate_host_key(path: &Path) -> io::Result<SigningKey> {
     let seed: [u8; 32] = match fs::read(path) {
@@ -54,19 +62,155 @@ fn handle(stream: TcpStream, host_key: &SigningKey) -> Result<()> {
     println!("[{peer_addr}] kex done: {:?}", kex_algo);
 
     // 3. encrypted
-    let p = t.read_payload()?;
-    let req = ServiceRequest::decode(&p)?;
-    let acc = ServiceAccept {
-        service_name: req.service_name,
-    };
-
-    t.write_payload(&acc.encode())?;
-
     // 4. user authentication
-
     // 5. session
+    let mut state = State::WaitService;
+    loop {
+        let payload = t.read_payload()?;
+        let msg = Message::decode(&payload)?;
+        println!("[{peer_addr}] recv: {msg:?}");
 
-    Ok(())
+        match (state, msg) {
+            (
+                State::WaitService,
+                Message::ServiceRequest {
+                    service_name: "ssh-userauth",
+                },
+            ) => {
+                t.write_payload(
+                    &Message::ServiceAccept {
+                        service_name: "ssh-userauth",
+                    }
+                    .encode(),
+                )?;
+                state = State::Userauth;
+            }
+            (
+                State::Userauth,
+                Message::UserauthRequest {
+                    service: "ssh-connection",
+                    method,
+                    ..
+                },
+            ) => {
+                if method != "none" {
+                    t.write_payload(
+                        &Message::UserauthFailure {
+                            methods: vec!["none"],
+                            partial_success: false,
+                        }
+                        .encode(),
+                    )?;
+                    continue;
+                }
+
+                t.write_payload(&Message::UserauthSuccess.encode())?;
+                state = State::Connected;
+            }
+            (
+                State::Connected,
+                Message::ChannelOpen {
+                    channel_type,
+                    sender_channel,
+                    ..
+                },
+            ) => {
+                if channel_type != "session" {
+                    t.write_payload(
+                        &Message::ChannelOpenFailure {
+                            recipient_channel: sender_channel,
+                            reason_code: 3,
+                            description: "",
+                        }
+                        .encode(),
+                    )?;
+                    continue;
+                }
+
+                t.write_payload(
+                    &Message::ChannelOpenConfirmation {
+                        recipient_channel: sender_channel,
+                        sender_channel: 0,
+                        initial_window_size: 2000000,
+                        maximum_packet_size: 32768,
+                    }
+                    .encode(),
+                )?;
+                state = State::Channel(sender_channel)
+            }
+            (
+                State::Channel(ch),
+                Message::ChannelRequest {
+                    request_type,
+                    want_reply,
+                    ..
+                },
+            ) => {
+                let ok = match request_type {
+                    "shell" => true,
+                    _ => false,
+                };
+
+                if want_reply {
+                    let msg = if ok {
+                        Message::ChannelSuccess {
+                            recipient_channel: ch,
+                        }
+                    } else {
+                        Message::ChannelFailure {
+                            recipient_channel: ch,
+                        }
+                    };
+                    t.write_payload(&msg.encode())?;
+                }
+
+                if request_type == "shell" {
+                    t.write_payload(
+                        &Message::ChannelData {
+                            recipient_channel: ch,
+                            data: b"hello from sekisho\n",
+                        }
+                        .encode(),
+                    )?;
+                }
+            }
+            (State::Channel(ch), Message::ChannelData { data, .. }) => {
+                let data = format!("you said: {}\n", data.escape_ascii());
+                let msg = Message::ChannelData {
+                    recipient_channel: ch,
+                    data: data.as_bytes(),
+                };
+                t.write_payload(&msg.encode())?;
+            }
+            (State::Channel(ch), Message::ChannelEof { .. }) => {
+                t.write_payload(
+                    &Message::ChannelRequest {
+                        recipient_channel: ch,
+                        request_type: "exit-status",
+                        want_reply: false,
+                        request_data: &0u32.to_be_bytes(),
+                    }
+                    .encode(),
+                )?;
+                t.write_payload(
+                    &Message::ChannelEof {
+                        recipient_channel: ch,
+                    }
+                    .encode(),
+                )?;
+                t.write_payload(
+                    &Message::ChannelClose {
+                        recipient_channel: ch,
+                    }
+                    .encode(),
+                )?;
+            }
+            (State::Channel(_), Message::ChannelClose { .. }) => return Ok(()),
+            (_, Message::Ignore | Message::Debug { .. }) => (),
+            (_, Message::Disconnect { .. }) => return Ok(()),
+            (_, _) => return Err(SshError::UnexpectedMessage(payload[0])),
+        }
+    }
 }
 
 fn main() -> Result<()> {

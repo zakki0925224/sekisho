@@ -95,9 +95,9 @@ impl Transport {
             8
         };
 
-        let mut padding_length = 8 - (5 + payload.len()) % block_size;
+        let mut padding_length = block_size - (5 + payload.len()) % block_size;
         if padding_length < 4 {
-            padding_length += 8;
+            padding_length += block_size;
         }
         let mut padding = vec![0; padding_length];
         getrandom::fill(&mut padding).map_err(io::Error::other)?;
