@@ -4,7 +4,13 @@ use crate::{
     error::{Result, SshError},
 };
 
-pub const MSG_KEX_INIT: u8 = 20;
+pub const MSG_DISCONNECT: u8 = 1;
+pub const MSG_IGNORE: u8 = 2;
+pub const MSG_UNIMPLEMENTED: u8 = 3;
+pub const MSG_DEBUG: u8 = 4;
+pub const MSG_SERVICE_REQUEST: u8 = 5;
+pub const MSG_SERVICE_ACCEPT: u8 = 6;
+pub const MSG_KEXINIT: u8 = 20;
 pub const MSG_NEWKEYS: u8 = 21;
 pub const MSG_KEX_ECDH_INIT: u8 = 30;
 pub const MSG_KEX_ECDH_REPLY: u8 = 31;
@@ -31,7 +37,7 @@ impl<'a> KexInit<'a> {
         let mut d = Decoder::new(payload);
 
         let msg = d.u8()?;
-        if msg != MSG_KEX_INIT {
+        if msg != MSG_KEXINIT {
             return Err(SshError::UnexpectedMessage(msg));
         }
 
@@ -68,7 +74,7 @@ impl<'a> KexInit<'a> {
 
     pub fn encode(&self) -> Vec<u8> {
         let mut e = Encoder::new();
-        e.u8(MSG_KEX_INIT);
+        e.u8(MSG_KEXINIT);
         e.raw(self.cookie);
         e.name_list(&self.kex_algorithms);
         e.name_list(&self.server_host_key_algorithms);
@@ -124,5 +130,38 @@ impl KexEcdhReply<'_> {
             .string(self.q_s)
             .string(self.sig_blob);
         e.into_inner()
+    }
+}
+
+#[derive(Debug)]
+pub struct ServiceRequest<'a> {
+    pub service_name: &'a str,
+}
+
+impl<'a> ServiceRequest<'a> {
+    pub fn decode(payload: &'a [u8]) -> Result<Self> {
+        let mut d = Decoder::new(payload);
+
+        let msg = d.u8()?;
+        if msg != MSG_SERVICE_REQUEST {
+            return Err(SshError::UnexpectedMessage(msg));
+        }
+
+        let service_name = d.utf8()?;
+        Ok(Self { service_name })
+    }
+}
+
+#[derive(Debug)]
+pub struct ServiceAccept<'a> {
+    pub service_name: &'a str,
+}
+
+impl ServiceAccept<'_> {
+    pub fn encode(&self) -> Vec<u8> {
+        Encoder::new()
+            .u8(MSG_SERVICE_ACCEPT)
+            .utf8(self.service_name)
+            .finish()
     }
 }

@@ -6,7 +6,12 @@ use std::{
 
 use ed25519_dalek::SigningKey;
 
-use crate::{error::Result, kex::key_exchange, transport::Transport};
+use crate::{
+    error::Result,
+    kex::key_exchange,
+    message::{ServiceAccept, ServiceRequest},
+    transport::Transport,
+};
 
 mod cipher;
 mod decoder;
@@ -50,7 +55,12 @@ fn handle(stream: TcpStream, host_key: &SigningKey) -> Result<()> {
 
     // 3. encrypted
     let p = t.read_payload()?;
-    println!("{}", p.escape_ascii());
+    let req = ServiceRequest::decode(&p)?;
+    let acc = ServiceAccept {
+        service_name: req.service_name,
+    };
+
+    t.write_payload(&acc.encode())?;
 
     // 4. user authentication
 

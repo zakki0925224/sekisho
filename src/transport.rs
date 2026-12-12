@@ -89,7 +89,13 @@ impl Transport {
     }
 
     pub fn write_payload(&mut self, payload: &[u8]) -> Result<()> {
-        let mut padding_length = 8 - (5 + payload.len()) % 8;
+        let block_size = if self.send_cipher.is_some() {
+            BLOCK_SIZE
+        } else {
+            8
+        };
+
+        let mut padding_length = 8 - (5 + payload.len()) % block_size;
         if padding_length < 4 {
             padding_length += 8;
         }
@@ -98,14 +104,20 @@ impl Transport {
 
         let packet_length = 1 + payload.len() + padding_length;
 
-        let packet = Encoder::new()
+        let mut packet = Encoder::new()
             .u32(packet_length as u32)
             .u8(padding_length as u8)
             .raw(payload)
             .raw(&padding)
             .finish();
-        self.writer.write_all(&packet)?;
 
+        if let Some(send_cipher) = &mut self.send_cipher {
+            let mac = send_cipher.mac(self.seq_send, &packet);
+            send_cipher.apply(&mut packet);
+            packet.extend(mac);
+        }
+
+        self.writer.write_all(&packet)?;
         self.seq_send = self.seq_send.wrapping_add(1);
         Ok(())
     }
