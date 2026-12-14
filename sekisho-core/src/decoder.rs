@@ -1,5 +1,7 @@
 // data types based on RFC 4251
 
+use alloc::vec::Vec;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecodeError {
     UnexpectedEof,
@@ -7,8 +9,8 @@ pub enum DecodeError {
     TrailingData,
 }
 
-impl std::fmt::Display for DecodeError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
             Self::UnexpectedEof => "unexpected end of data",
             Self::InvalidUtf8 => "invalid UTF-8",
@@ -27,7 +29,7 @@ impl<'a> Decoder<'a> {
     }
 
     pub fn rest(&mut self) -> &'a [u8] {
-        std::mem::take(&mut self.buf)
+        core::mem::take(&mut self.buf)
     }
 
     pub fn finish(&self) -> Result<(), DecodeError> {

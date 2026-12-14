@@ -1,5 +1,7 @@
 // data types based on RFC 4251
 
+use alloc::vec::Vec;
+
 #[derive(Default)]
 pub struct Encoder {
     buf: Vec<u8>,

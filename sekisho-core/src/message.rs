@@ -1,4 +1,5 @@
-use std::{fmt, ops::Deref};
+use alloc::vec::Vec;
+use core::{fmt, ops::Deref};
 
 use crate::{
     decoder::Decoder,

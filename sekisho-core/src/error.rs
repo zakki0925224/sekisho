@@ -1,9 +1,10 @@
-use crate::decoder::DecodeError;
-use std::fmt;
+use crate::{decoder::DecodeError, io::IoError};
+use alloc::string::String;
+use core::fmt;
 
 #[derive(Debug)]
 pub enum SshError {
-    Io(std::io::Error),
+    Io(IoError),
     Decode(DecodeError),
     InvalidVersion,
     InvalidDecodeLength(usize),
@@ -12,17 +13,21 @@ pub enum SshError {
     UnknownMessage(u8),
     UnknownChannel(u32),
     Protocol(&'static str),
+    /// the peer closed the connection
     Disconnected,
-    PeerDisconnected { reason: u32, description: String },
+    PeerDisconnected {
+        reason: u32,
+        description: String,
+    },
     KexFailed,
     NoMatchingAlgorithm(&'static str),
     MacMismatch,
 }
 
-pub type Result<T> = std::result::Result<T, SshError>;
+pub type Result<T> = core::result::Result<T, SshError>;
 
-impl From<std::io::Error> for SshError {
-    fn from(e: std::io::Error) -> Self {
+impl From<IoError> for SshError {
+    fn from(e: IoError) -> Self {
         Self::Io(e)
     }
 }
@@ -36,7 +41,7 @@ impl From<DecodeError> for SshError {
 impl fmt::Display for SshError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Io(e) => write!(f, "io: {e}"),
+            Self::Io(e) => write!(f, "{e}"),
             Self::Decode(e) => write!(f, "decode: {e}"),
             Self::InvalidVersion => write!(f, "invalid version string"),
             Self::InvalidDecodeLength(n) => write!(f, "invalid decode length: {n}"),
@@ -57,4 +62,4 @@ impl fmt::Display for SshError {
     }
 }
 
-impl std::error::Error for SshError {}
+impl core::error::Error for SshError {}

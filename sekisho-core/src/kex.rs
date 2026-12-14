@@ -1,4 +1,5 @@
-use std::{fmt, io};
+use alloc::vec::Vec;
+use core::fmt;
 
 use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
@@ -66,7 +67,7 @@ pub fn key_exchange(
 ) -> Result<Algorithms> {
     // send server KEXINIT
     let mut cookie = [0u8; 16];
-    getrandom::fill(&mut cookie).map_err(io::Error::other)?;
+    t.rng().fill_bytes(&mut cookie);
     let server_kex_init = KexInit {
         cookie: Bytes(&cookie),
         kex_algorithms: KEX.to_vec(),
@@ -120,7 +121,7 @@ pub fn key_exchange(
     };
 
     // send server ECDH_REPLY
-    let secret = EphemeralSecret::random();
+    let secret = EphemeralSecret::random_from_rng(t.rng());
     let q_s = PublicKey::from(&secret);
     let k = secret.diffie_hellman(&PublicKey::from(*q_c.0));
     if !k.was_contributory() {

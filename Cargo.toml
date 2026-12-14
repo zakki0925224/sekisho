@@ -1,13 +1,7 @@
-[package]
-name = "sekisho"
-version = "0.1.0"
-edition = "2024"
+[workspace]
+resolver = "3"
+members = ["sekisho", "sekisho-core"]
 
-[dependencies]
-aes = "0.9.4"
-ctr = "0.10.1"
-ed25519-dalek = "3.0.0"
+[workspace.dependencies]
 getrandom = "0.4.3"
-hmac = "0.13.0"
-sha2 = "0.11.3"
-x25519-dalek = { version = "3.0.0", features = ["getrandom"] }
+sekisho-core = { path = "sekisho-core" }

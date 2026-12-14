@@ -169,6 +169,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi",
+ "rand_core",
 ]
 
 [[package]]
@@ -247,11 +248,19 @@ dependencies = [
 name = "sekisho"
 version = "0.1.0"
 dependencies = [
+ "getrandom",
+ "sekisho-core",
+]
+
+[[package]]
+name = "sekisho-core"
+version = "0.1.0"
+dependencies = [
  "aes",
  "ctr",
  "ed25519-dalek",
- "getrandom",
  "hmac",
+ "rand_core",
  "sha2",
  "x25519-dalek",
 ]
@@ -315,7 +324,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6"
 dependencies = [
  "curve25519-dalek",
- "getrandom",
  "rand_core",
  "zeroize",
 ]

@@ -1,5 +1,7 @@
 // user authentication (RFC 4252)
 
+use alloc::string::{String, ToString};
+
 use crate::{
     error::{Result, SshError},
     message::Message,

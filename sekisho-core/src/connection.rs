@@ -1,6 +1,6 @@
 // connection protocol (RFC 4254)
 
-use std::collections::HashMap;
+use alloc::{collections::BTreeMap, format, vec::Vec};
 
 use crate::{
     error::{Result, SshError},
@@ -108,7 +108,7 @@ impl Channel {
 
 #[derive(Default)]
 pub struct Connection {
-    channels: HashMap<u32, Channel>,
+    channels: BTreeMap<u32, Channel>,
     next_id: u32,
 }
 
