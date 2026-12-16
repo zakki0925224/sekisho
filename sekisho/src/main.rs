@@ -8,7 +8,7 @@ use std::{
 };
 
 use sekisho_core::{
-    Connection, Io, IoError, Message, Result, SERVER_VERSION, SigningKey, SshError, Trace,
+    Connection, Event, Io, IoError, Message, Result, SERVER_VERSION, SigningKey, SshError, Trace,
     Transport, authenticate, key_exchange, rand_core::UnwrapErr,
 };
 
@@ -121,7 +121,20 @@ fn serve(
     println!("[{peer_addr}] authenticated as {user:?}");
 
     // 4. connection
-    Connection::run(&mut t)
+    let mut conn = Connection::new();
+    loop {
+        let payload = t.recv()?;
+        match conn.handle(&mut t, &payload)? {
+            Some(Event::Shell { ch }) => conn.write(&mut t, ch, b"hello from sekisho\n")?,
+            Some(Event::Data { ch, data }) => {
+                let reply = format!("you said: {}\n", data.escape_ascii());
+                conn.write(&mut t, ch, reply.as_bytes())?;
+            }
+            Some(Event::Eof { ch }) => conn.finish(&mut t, ch, 0)?,
+            Some(Event::Closed) => return Ok(()),
+            None => {}
+        }
+    }
 }
 
 fn main() -> io::Result<()> {

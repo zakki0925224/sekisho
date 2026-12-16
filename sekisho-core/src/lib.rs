@@ -16,7 +16,7 @@ mod trace;
 mod transport;
 
 pub use auth::authenticate;
-pub use connection::Connection;
+pub use connection::{Connection, Event};
 pub use ed25519_dalek::SigningKey;
 pub use error::{Result, SshError};
 pub use io::{Io, IoError};

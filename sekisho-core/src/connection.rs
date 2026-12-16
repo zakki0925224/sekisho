@@ -1,6 +1,6 @@
 // connection protocol (RFC 4254)
 
-use alloc::{collections::BTreeMap, format, vec::Vec};
+use alloc::{collections::BTreeMap, vec::Vec};
 
 use crate::{
     error::{Result, SshError},
@@ -106,6 +106,14 @@ impl Channel {
     }
 }
 
+#[derive(Debug)]
+pub enum Event<'a> {
+    Shell { ch: u32 },
+    Data { ch: u32, data: &'a [u8] },
+    Eof { ch: u32 },
+    Closed,
+}
+
 #[derive(Default)]
 pub struct Connection {
     channels: BTreeMap<u32, Channel>,
@@ -113,16 +121,16 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub fn run(t: &mut Transport) -> Result<()> {
-        let mut conn = Self::default();
-        loop {
-            let payload = t.recv()?;
-            conn.handle(t, &payload)?;
+    pub fn new() -> Self {
+        Self::default()
+    }
 
-            if conn.next_id > 0 && conn.channels.is_empty() {
-                return Ok(());
-            }
-        }
+    pub fn write(&mut self, t: &mut Transport, ch: u32, data: &[u8]) -> Result<()> {
+        self.channel(ch)?.write(t, data)
+    }
+
+    pub fn finish(&mut self, t: &mut Transport, ch: u32, exit_status: u32) -> Result<()> {
+        self.channel(ch)?.finish(t, exit_status)
     }
 
     fn channel(&mut self, id: u32) -> Result<&mut Channel> {
@@ -131,7 +139,11 @@ impl Connection {
             .ok_or(SshError::UnknownChannel(id))
     }
 
-    fn handle(&mut self, t: &mut Transport, payload: &[u8]) -> Result<()> {
+    pub fn handle<'a>(
+        &mut self,
+        t: &mut Transport,
+        payload: &'a [u8],
+    ) -> Result<Option<Event<'a>>> {
         match Message::decode(payload)? {
             Message::GlobalRequest { want_reply, .. } => {
                 if want_reply {
@@ -146,11 +158,12 @@ impl Connection {
                 ..
             } => {
                 if channel_type != "session" {
-                    return t.send(&Message::ChannelOpenFailure {
+                    t.send(&Message::ChannelOpenFailure {
                         recipient_channel: sender_channel,
                         reason_code: SSH_OPEN_UNKNOWN_CHANNEL_TYPE,
                         description: "only session channels are supported",
-                    });
+                    })?;
+                    return Ok(None);
                 }
 
                 let id = self.next_id;
@@ -195,17 +208,21 @@ impl Connection {
                     })?;
                 }
                 if ok {
-                    ch.write(t, b"hello from sekisho\n")?;
+                    return Ok(Some(Event::Shell {
+                        ch: recipient_channel,
+                    }));
                 }
             }
             Message::ChannelData {
                 recipient_channel,
                 data,
             } => {
-                let ch = self.channel(recipient_channel)?;
-                ch.consume_window(t, data.len())?;
-                let reply = format!("you said: {}\n", data.escape_ascii());
-                ch.write(t, reply.as_bytes())?;
+                self.channel(recipient_channel)?
+                    .consume_window(t, data.len())?;
+                return Ok(Some(Event::Data {
+                    ch: recipient_channel,
+                    data: data.0,
+                }));
             }
             Message::ChannelExtendedData {
                 recipient_channel,
@@ -216,7 +233,10 @@ impl Connection {
                     .consume_window(t, data.len())?;
             }
             Message::ChannelEof { recipient_channel } => {
-                self.channel(recipient_channel)?.finish(t, 0)?;
+                self.channel(recipient_channel)?;
+                return Ok(Some(Event::Eof {
+                    ch: recipient_channel,
+                }));
             }
             Message::ChannelClose { recipient_channel } => {
                 let ch = self
@@ -228,9 +248,12 @@ impl Connection {
                         recipient_channel: ch.remote_id,
                     })?;
                 }
+                if self.channels.is_empty() {
+                    return Ok(Some(Event::Closed));
+                }
             }
             _ => return Err(SshError::UnexpectedMessage(payload[0])),
         }
-        Ok(())
+        Ok(None)
     }
 }
