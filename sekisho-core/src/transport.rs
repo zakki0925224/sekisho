@@ -56,6 +56,11 @@ impl Transport {
         }
     }
 
+    /// true if received bytes are waiting to be parsed (polling the socket would miss them)
+    pub fn has_buffered(&self) -> bool {
+        !self.recv_buf.is_empty()
+    }
+
     pub fn exchange_versions(&mut self, server_version: &str) -> Result<String> {
         self.io
             .write_all(format!("{server_version}\r\n").as_bytes())?;
