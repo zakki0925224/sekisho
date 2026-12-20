@@ -21,14 +21,11 @@ use crate::{
 const PROTO_VERSION: &str = "SSH-2.0-";
 const MAX_PACKET_LENGTH: u32 = 35000;
 const MAX_VERSION_LINE: usize = 255;
-/// block size before NEWKEYS (RFC 4253 6)
 const PLAIN_BLOCK_SIZE: usize = 8;
-/// bytes requested from `Io` per read
 const READ_CHUNK: usize = 4096;
 
 pub struct Transport {
     io: Box<dyn Io>,
-    /// bytes received but not consumed yet
     recv_buf: Vec<u8>,
     trace: Box<dyn Trace>,
     rng: Box<dyn CryptoRng>,
@@ -56,7 +53,6 @@ impl Transport {
         }
     }
 
-    /// true if received bytes are waiting to be parsed (polling the socket would miss them)
     pub fn has_buffered(&self) -> bool {
         !self.recv_buf.is_empty()
     }
@@ -224,7 +220,6 @@ fn check_packet_length(packet_length: u32, block_size: usize) -> Result<usize> {
     Ok(packet_length as usize)
 }
 
-/// append whatever `io` returns to `buf`; returns the number of bytes read (0 on EOF)
 fn read_more(io: &mut dyn Io, buf: &mut Vec<u8>) -> Result<usize> {
     let mut chunk = [0u8; READ_CHUNK];
     let n = io.read(&mut chunk)?;
@@ -232,7 +227,6 @@ fn read_more(io: &mut dyn Io, buf: &mut Vec<u8>) -> Result<usize> {
     Ok(n)
 }
 
-/// fill `out` from `buf`, reading from `io` until enough bytes are buffered
 fn read_exact(io: &mut dyn Io, buf: &mut Vec<u8>, out: &mut [u8]) -> Result<()> {
     while buf.len() < out.len() {
         if read_more(io, buf)? == 0 {
@@ -288,7 +282,6 @@ mod tests {
     use super::*;
     use crate::io::IoError;
 
-    /// returns at most one byte per read, like a socket delivering tiny segments
     struct OneByteIo {
         input: Vec<u8>,
         pos: usize,

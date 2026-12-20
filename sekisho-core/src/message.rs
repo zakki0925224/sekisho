@@ -125,7 +125,7 @@ fn fixed<const N: usize>(bytes: &[u8]) -> Result<&[u8; N]> {
 
 #[derive(Debug)]
 pub enum Message<'a> {
-    // ---- transport (RFC 4253) ----
+    // transport (RFC 4253)
     Disconnect {
         reason: u32,
         description: &'a str,
@@ -147,8 +147,8 @@ pub enum Message<'a> {
     KexInit(KexInit<'a>),
     NewKeys,
 
-    // ---- ECDH key exchange (RFC 5656 / RFC 8731) ----
-    // message numbers 30-49 are kex-method specific; we only support curve25519
+    // ECDH key exchange (RFC 5656 / RFC 8731)
+    // message numbers 30-49 are kex-method specific
     KexEcdhInit {
         q_c: Bytes<'a, [u8; 32]>,
     },
@@ -158,7 +158,7 @@ pub enum Message<'a> {
         sig_blob: Bytes<'a>,
     },
 
-    // ---- userauth (RFC 4252) ----
+    // userauth (RFC 4252)
     UserauthRequest {
         user: &'a str,
         service: &'a str,
@@ -171,7 +171,7 @@ pub enum Message<'a> {
     },
     UserauthSuccess,
 
-    // ---- connection (RFC 4254) ----
+    // connection (RFC 4254)
     GlobalRequest {
         request_name: &'a str,
         want_reply: bool,
@@ -205,7 +205,6 @@ pub enum Message<'a> {
         recipient_channel: u32,
         data: Bytes<'a>,
     },
-    /// data_type_code 1 = stderr
     ChannelExtendedData {
         recipient_channel: u32,
         data_type_code: u32,

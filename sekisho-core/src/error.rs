@@ -13,12 +13,8 @@ pub enum SshError {
     UnknownMessage(u8),
     UnknownChannel(u32),
     Protocol(&'static str),
-    /// the peer closed the connection
     Disconnected,
-    PeerDisconnected {
-        reason: u32,
-        description: String,
-    },
+    PeerDisconnected { reason: u32, description: String },
     KexFailed,
     NoMatchingAlgorithm(&'static str),
     MacMismatch,

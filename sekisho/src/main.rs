@@ -12,7 +12,6 @@ use sekisho_core::{
     Transport, authenticate, key_exchange, rand_core::UnwrapErr,
 };
 
-/// `Io` over a TCP connection (a newtype, since neither `Io` nor `TcpStream` is ours)
 struct TcpIo(TcpStream);
 
 fn to_io_error(e: io::Error) -> IoError {
@@ -37,7 +36,6 @@ impl Io for TcpIo {
     }
 }
 
-/// returns at most 1 byte per read, for testing short reads (SEKISHO_SHORT_READ=1)
 struct ShortRead<T>(T);
 
 impl<T: Io> Io for ShortRead<T> {

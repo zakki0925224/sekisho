@@ -8,7 +8,7 @@ use crate::{
     transport::Transport,
 };
 
-/// authentication methods we accept
+// authentication methods we accept
 const METHODS: &[&str] = &["none"];
 
 pub fn authenticate(t: &mut Transport) -> Result<String> {
